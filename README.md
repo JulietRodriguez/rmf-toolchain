@@ -1,5 +1,9 @@
 # rmf-toolchain
 
+[![CI](https://github.com/JulietRodriguez/rmf-toolchain/actions/workflows/ci.yml/badge.svg)](https://github.com/JulietRodriguez/rmf-toolchain/actions/workflows/ci.yml)
+[![python](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue)](.github/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 One synthetic system, taken through every step of the NIST Risk Management Framework
 (SP 800-37 Rev 2) by seven separate open-source tools that pass OSCAL 1.1.2 between them.
 GitHub Actions runs the whole chain on every push, validates every OSCAL document against
