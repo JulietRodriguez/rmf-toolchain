@@ -23,6 +23,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+from rmf_toolchain import trace
 from rmf_toolchain.stitch import align_system_id, merge_categorization, system_id
 
 ACCOUNT = "111122223333"
@@ -228,21 +229,43 @@ class Pipeline:
         )
         self._run(s, "stig-poam-builder", ["build", self.inputs / "stig", "--cci-list",
                                            self.inputs / "cci" / "U_CCI_List_SAMPLE.xml", "--out", d / "stig",
-                                           "--system", SYSTEM, "--as-of", self.as_of.isoformat()])  # fmt: skip
+                                           "--system", SYSTEM, "--as-of", self.as_of.isoformat(),
+                                           "--formats", "xlsx,csv,oscal,oscal-ar,summary"])  # fmt: skip
         sid = system_id(self._load(self.out / "3-implement" / "ssp.json"))
-        stig_oscal = next((d / "stig").glob("*.oscal.json"))
-        counts = []
-        for src, name in (
-            (d / "poam-generator.raw.json", "poam-generator.oscal.json"),
-            (stig_oscal, "stig-poam.oscal.json"),
-        ):
-            doc = align_system_id(self._load(src), sid)
-            self._dump(d / name, doc)
-            counts.append(len(doc["plan-of-action-and-milestones"]["poam-items"]))
+        stig_oscal = next((d / "stig").glob("poam_*.oscal.json"))
+        aligned = {
+            key: align_system_id(self._load(src), sid)
+            for key, src in (("isso", d / "poam-generator.raw.json"), ("stig", stig_oscal))
+        }
         s.commands.append(["(stitch) set both POA&Ms' system-id to the SSP's"])
+
+        # Link every not-satisfied finding from the assessment and the boundary check to a POA&M item.
+        found = trace.weaknesses(
+            self._load(self.out / "5-assess" / "assessment-results.json"), "5-assess/assessment-results.json"
+        )
+        found += trace.weaknesses(self._load(self.out / "4-prepare-boundary" / "drift.oscal.json"),
+                                  "4-prepare-boundary/drift.oscal.json")  # fmt: skip
+        aliases = trace.host_aliases(self._load(self.inputs / "aws-config-inventory.json"))
+        plan = trace.plan_links(found, trace.isso_items(aligned["isso"]), trace.stig_items(aligned["stig"], aliases))
+        linked = trace.apply_plan(aligned, plan)
+        for key, name in (("isso", "poam-generator.oscal.json"), ("stig", "stig-poam.oscal.json")):
+            self._dump(d / name, linked[key])
+        info = trace.summary(plan, found)
+        self._dump(d / "trace.json", info)
+        s.commands.append(["(stitch) link each not-satisfied finding to its POA&M item (see trace.json)"])
+
+        counts = [len(linked[k]["plan-of-action-and-milestones"]["poam-items"]) for k in ("isso", "stig")]
+        j = info["links_by_join"]
         s.tool = "poam-generator + stig-poam-builder"
-        s.outputs = [self._rel(d / "poam-generator.oscal.json"), self._rel(d / "stig-poam.oscal.json")]
-        s.headline = f"{counts[0]} POA&M items from assessment findings, {counts[1]} from STIG checklists and ACAS"
+        s.outputs = [self._rel(d / "poam-generator.oscal.json"), self._rel(d / "stig-poam.oscal.json"),
+                     self._rel(next((d / "stig").glob("assessment-results_*.oscal.json"))),
+                     self._rel(d / "trace.json")]  # fmt: skip
+        s.headline = (
+            f"{counts[0]} POA&M items from the ISSO's list, {counts[1]} from STIG checklists and ACAS; "
+            f"{info['linked']}/{info['findings']} not-satisfied findings linked ({j['control only']} on control, "
+            f"{j['control and resource']} on control and resource, {j['same evidence']} on shared evidence), "
+            f"{info['unplanned']} added without a plan, {len(info['to_confirm'])} for a person to confirm"
+        )
 
     def authorize(self) -> None:
         s = self._step(7, "7-authorize", "Authorize", "ato-readiness-checker")
@@ -253,6 +276,7 @@ class Pipeline:
             "ato-readiness-checker",
             ["check", "--ssp", o / "3-implement/ssp.json",
              "--ar", o / "5-assess/assessment-results.json", "--ar", o / "4-prepare-boundary/drift.oscal.json",
+             "--ar", next((o / "6-poam/stig").glob("assessment-results_*.oscal.json")),
              "--poam", o / "6-poam/poam-generator.oscal.json", "--poam", o / "6-poam/stig-poam.oscal.json",
              "--baseline", o / "2-select/baseline-profile.json", "--as-of", self.as_of.isoformat(),
              "--brief", "--oscal", "-o", d, "-q"],
