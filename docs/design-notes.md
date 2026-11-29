@@ -24,10 +24,12 @@ makes them surface on every push instead.
   line, writes the tool's output and a `log.txt` with the exact
   command, and records a one-line result. If a tool exits with an unexpected code, the
   pipeline stops and says which step failed.
-- **`stitch.py`** holds the only two edits the pipeline makes to the tools' output:
-  copying the categorization into the SSP, and setting each POA&M's system ID to the
-  SSP's. Both edits are written into the documents' metadata remarks, so a reviewer can
-  see what the toolchain changed and why.
+- **`stitch.py`** holds two edits the pipeline makes to the tools' output: copying the
+  categorization into the SSP, and setting each POA&M's system ID to the SSP's.
+- **`trace.py`** links each not-satisfied assessment finding to the POA&M item that
+  addresses it (see [Before and after](#before-and-after-closing-the-handoff-gaps)).
+  Every edit from both files is written into the documents' metadata remarks, so a
+  reviewer can see what the toolchain changed and why.
 - **`report.py`** validates every JSON file the run produced against NIST's OSCAL schema
   for its model, and writes `out/README.md` and `out/summary.json`. In GitHub Actions the
   same summary goes on the run page.
@@ -58,17 +60,80 @@ everything else, including the gaps, is what the tools actually produced.
 
 The readiness check comes out NEEDS WORK, and that's the honest answer. The SSP was
 generated from infrastructure, so it has statements for 20 controls while the selected
-baseline has 340. The STIG-based POA&M and the AWS Config assessment cover different
-evidence, so some findings have no POA&M item and some POA&M items have no finding. The
-checker lists each one. Those are the places where a person (the ISSO, the control
-owners, the assessor) still has to do the work.
+baseline has 340. The checker lists each gap. Those are the places where a person (the
+ISSO, the control owners, the assessor) still has to do the work.
 
 The score is a measure of the package, not of the system's security, and not an
 authorization decision. Only the AO decides.
 
+## Before and after: closing the handoff gaps
+
+**What was lost in the handoff.** The first run reported 5 not-satisfied findings with no
+POA&M item (TRC-001) and 8 POA&M items with no finding (TRC-002). Neither was a problem
+with the demo system. Both came from how the tools hand off:
+
+- Nothing told the checker which POA&M item covered which finding, so it guessed by
+  control. One AWS Config rule often fails several controls at once: the password policy
+  fails AC-2 and IA-5, and flow logs being off fails AU-2, AU-12 and SI-4. The ISSO's POA&M
+  lists each weakness once, under one control, so the other controls looked untracked.
+- The STIG and ACAS results only existed inside the STIG POA&M. No Assessment Results
+  document held them, so a POA&M item for AC-8 had no finding to point at.
+- Matching on control alone also made links that weren't real: the STIG item for FIPS
+  crypto on the OS hosts "matched" the AWS SC-13 finding about the log bucket.
+
+**How it was closed.**
+
+1. stig-poam-builder 0.2.0 writes the STIG review as OSCAL Assessment Results. Open checks
+   use the same observation and finding UUIDs as its POA&M, so each STIG and ACAS item
+   points at its own finding.
+2. `trace.py` links each AWS Config and boundary finding to a POA&M item, in this order:
+   an ISSO entry on the same control (and resource, when the entry names one); a STIG or
+   ACAS item on the same control and the same resource, with hosts matched to AWS
+   instance IDs through their Name tags; or the same evidence as a finding already linked
+   (same AWS Config rule on the same resource). A finding none of these links would get a
+   new POA&M item with only what the assessment knows. That didn't happen here.
+3. Each link copies the finding and its observations into the POA&M with their original
+   UUIDs, adds them to the item's related-findings and related-observations, and is
+   written in the POA&M's metadata remarks, the item's remarks, and `6-poam/trace.json`.
+
+**The result** (same inputs, same `--as-of` date):
+
+| | Before | After |
+|---|---|---|
+| Readiness | NEEDS WORK, 80.9 | NEEDS WORK, 84.5 |
+| CTRL-001 baseline controls with no SSP statement | 320 | 320 |
+| CTRL-004 SSP says implemented, assessment says not | 10 | 13 |
+| TRC-001 findings with no POA&M item | 5 | 0 |
+| TRC-002 POA&M items with no finding | 8 | 0 |
+| RISK-001 open Critical/High weaknesses | 7 | 7 |
+
+The score went up because TRC-001 and TRC-002 now pass, and because the STIG review counts
+as an assessment: 6 more baseline controls are assessed (AR-002 went from 318 unassessed
+to 312). It also surfaced 3 real conflicts the first run couldn't see: the SSP says AC-3,
+AU-9 and SC-8 are implemented, and the STIG checklists have open checks for them (CTRL-004
+went from 10 to 13). The 7 open Critical and High weaknesses didn't change, because the
+demo system didn't change.
+
+**What still needs a person.**
+
+- 320 baseline controls need implementation statements. That's SSP writing, not glue.
+- 13 controls need either a fix or an SSP status change. Each has a POA&M item now.
+- The 15 STIG and ACAS items need a point of contact and dated milestones.
+- 2 links are only as good as the data: the ISSO's flow-log and password-policy entries
+  don't name a resource, so they're linked on control alone. And because stig-poam-builder
+  maps every ACAS finding to SI-2, the AWS finding "2 missing security patches on app01"
+  links to all three ACAS items on app01. `trace.json` flags SI-2 and RA-5 for someone to
+  confirm which of those items actually address them.
+- 5 assessed AWS resources (the account, the VPC, the security group, an instance, the log
+  bucket) aren't SSP inventory items under the same IDs (REF-002). That's another
+  handoff, between the SSP generator and the validator, and it's still open.
+
 ## What I'd do next
 
 - A second sample system that comes out READY FOR REVIEW, to show the gate passing.
-- Map STIG and ACAS findings to the assessment's controls, so TRC-001 and TRC-002 close.
+- Close REF-002: have the validator and the SSP generator agree on resource IDs, so
+  assessed resources match SSP inventory items.
+- Map ACAS plugins to controls individually, so SI-2 stops being a catch-all and the
+  SI-2 links don't need a person to confirm them.
 - Run the Monitor step on a schedule against several inventories and feed the results
   into continuous-monitoring-dashboard.
