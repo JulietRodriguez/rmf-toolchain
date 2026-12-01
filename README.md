@@ -92,8 +92,8 @@ Output from the run on 2026-11-17 (the default `--as-of` date, so the run is rep
 | 3 | Implement | oscal-ssp-generator v0.1.0 | Draft SSP: 20 controls with implementation statements, 13 inventory items |
 | 4 | Prepare (boundary, P-11) | boundary-drift-detector v0.1.0 | 12/12 declared resources found; 1 undeclared S3 bucket (high, CM-8); 1 unverified encryption expectation |
 | 5 | Assess | fedramp-control-validator v0.1.0 | 22 controls assessed, 11 not satisfied; score 70.5% |
-| 6 | Assess → POA&M | poam-generator v0.6.0, stig-poam-builder v0.2.0 | 5 POA&M items from the ISSO's list, 15 from STIG checklists and ACAS (plus Assessment Results for the STIG review); all 12 not-satisfied AWS Config and boundary findings linked to a POA&M item, none added without a plan; the links for 2 of them (SI-2, RA-5) need a person to confirm |
-| 7 | Authorize | ato-readiness-checker v0.1.0 | NEEDS WORK (score 84.5): 0 critical, 320 high package issues; 7 open Critical/High weaknesses for the AO |
+| 6 | Assess → POA&M | poam-generator v0.6.0, stig-poam-builder v0.2.0 | 5 POA&M items from the ISSO's list, 15 from STIG checklists and ACAS (plus Assessment Results for the STIG review); 10 of 12 not-satisfied AWS Config and boundary findings linked to an existing item; the other 2 (SI-2, RA-5: missing patches on app01) get 1 new item for a person to plan |
+| 7 | Authorize | ato-readiness-checker v0.1.0 | NEEDS WORK (score 84.1): 0 critical, 321 high package issues; 7 open Critical/High weaknesses for the AO |
 | 8 | Monitor | boundary-drift-detector, poam-generator | Day 30: 1 undeclared instance (high), 1 missing instance (medium); POA&M loaded into the tracker |
 
 OSCAL validation: 13 of 13 documents valid against NIST's OSCAL 1.1.2 schemas (the 13th is
@@ -113,19 +113,26 @@ Step 7 is where the handoffs get checked. On this sample it reports, among other
 - **7 open Critical/High weaknesses** reported separately for the AO (RISK-001: 2 critical, 5 high),
   including SSH open to the internet on the application security group. These don't lower
   the score; they're risk for the AO to weigh, not package defects.
-- **15 POA&M items with no point of contact or dated milestones** (POAM-002, POAM-003).
-  These are the STIG and ACAS items; stig-poam-builder leaves both for a person on purpose.
+- **Missing patches on app01 that no POA&M entry tracks.** AWS Systems Manager reports 2
+  missing security patches on the instance (SI-2, RA-5). The ACAS scan of app01 has no
+  CVE-bearing finding, and the ISSO's list has no entry for it, so the toolchain adds one
+  POA&M item with only what the assessment knows. It has no owner, milestones, due date or
+  severity yet (POAM-001, high; POAM-002, POAM-003; POAM-005).
+- **16 POA&M items with no point of contact or dated milestones** (POAM-002, POAM-003): the
+  15 STIG and ACAS items, which stig-poam-builder leaves for a person on purpose, and the
+  new app01 patch item.
 
 **Before and after the handoff fix** (same inputs, same tools except stig-poam-builder
 0.1.0 → 0.2.0):
 
 | Check | Before | After |
 |---|---|---|
-| Readiness | NEEDS WORK, score 80.9 | NEEDS WORK, score 84.5 |
+| Readiness | NEEDS WORK, score 80.9 | NEEDS WORK, score 84.1 |
 | CTRL-001 baseline controls with no SSP statement | 320 | 320 |
 | CTRL-004 SSP says implemented, assessment says not satisfied | 10 | 13 |
 | TRC-001 not-satisfied findings with no POA&M item | 5 | 0 |
 | TRC-002 POA&M items with no matching finding | 8 | 0 |
+| POAM-001 POA&M items with no due date | 0 | 1 |
 | RISK-001 open Critical/High weaknesses | 7 | 7 |
 
 The demo system's problems are untouched. What changed is that findings and POA&M items
@@ -148,7 +155,8 @@ metadata remarks:
 3. **Findings to POA&M items.** [`trace.py`](src/rmf_toolchain/trace.py) links each
    not-satisfied finding from the AWS Config assessment and the boundary check to the POA&M
    item that addresses it, copies the finding and its observations into that POA&M with
-   their original UUIDs, and lists each link in `6-poam/trace.json`. stig-poam-builder
+   their original UUIDs, and lists each link in `6-poam/trace.json`. A finding no item
+   addresses gets a new POA&M item with only what the assessment knows. stig-poam-builder
    writes the STIG review as Assessment Results, which the readiness check reads alongside
    the AWS Config assessment, so every STIG and ACAS POA&M item traces to its own finding.
 
@@ -181,10 +189,16 @@ More detail, in plain language: [docs/design-notes.md](docs/design-notes.md).
   are human work. The pipeline shows how far automation gets and where people take over.
 - **The stitching is specific to these tools.** Another SSP generator or POA&M tool would
   need its own glue.
-- **Some links are only as strong as the data.** Two ISSO entries name no resource, so
-  they're linked on control alone. stig-poam-builder maps every ACAS finding to SI-2, so the
-  AWS SI-2 finding on app01 links to all three ACAS items on that host; `trace.json` flags it
-  for a person to confirm which ones address it.
+- **Some links are only as strong as the data.** Two ISSO entries (flow logs, password
+  policy) name no resource, so they're linked on control alone.
+- **ACAS items join only if they list a CVE.** stig-poam-builder maps every ACAS finding to
+  one default control, SI-2, so control and resource alone would link any scan finding on a
+  host to a missing-patch finding on it. The toolchain only treats an ACAS item as a missing
+  patch if it lists a CVE. On app01 that leaves the unsupported OS, the weak TLS ciphers and
+  the SSH banner unlinked, and the AWS patch finding gets its own POA&M item. The scan data
+  has no patch dates and only generic solution text, so a CVE is the only signal; an item
+  that is a missing patch but has no CVE would be missed. `trace.json` lists each item it
+  skipped.
 - **Monitor is a snapshot, not a schedule.** Step 8 compares one later inventory and loads
   the POA&M tracker; it doesn't run continuously. continuous-monitoring-dashboard isn't
   chained because it works from its own simulated data.

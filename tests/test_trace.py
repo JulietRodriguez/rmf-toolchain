@@ -87,10 +87,22 @@ STIG = {
             {"uuid": "so-2", "subjects": [{"subject-uuid": "h-web", "type": "inventory-item"}]},
             {"uuid": "so-3", "subjects": [{"subject-uuid": "h-app", "type": "inventory-item"}]},
         ],
+        "risks": [
+            {
+                "uuid": "r-patch",
+                "props": [{"name": "source", "value": "ACAS: Databases"}, {"name": "cve", "value": "CVE-2099-0002"}],
+            },
+            {"uuid": "r-banner", "props": [{"name": "source", "value": "ACAS: Misc."}]},
+            {"uuid": "r-crypto", "props": [{"name": "source", "value": "SYNTHETIC Demo OS STIG"}]},
+        ],
         "poam-items": [
-            _stig_item("s-patch", "Unsupported OS", ["SI-2"], "so-1"),
+            {**_stig_item("s-patch", "Missing patch", ["SI-2"], "so-1"), "related-risks": [{"risk-uuid": "r-patch"}]},
             _stig_item("s-web", "Web patch", ["SI-2"], "so-2"),
-            _stig_item("s-crypto", "FIPS crypto", ["AC-17(2)", "SC-13"], "so-1"),
+            {
+                **_stig_item("s-crypto", "FIPS crypto", ["AC-17(2)", "SC-13"], "so-1"),
+                "related-risks": [{"risk-uuid": "r-crypto"}],
+            },
+            {**_stig_item("s-banner", "SSH banner", ["SI-2"], "so-3"), "related-risks": [{"risk-uuid": "r-banner"}]},
         ],
     }
 }
@@ -149,8 +161,17 @@ def test_plan_joins_in_order():
     assert by[("AC-4", "i-ssh")] == "same evidence as SC-7 (AWS Config: restricted-ssh on sg-1)"
     assert by[("RA-5", "s-patch")].startswith("same evidence as SI-2")
     assert ("SC-13", "s-crypto") not in by  # no SC-13 finding on the hosts
+    assert ("SI-2", "s-banner") not in by  # ACAS with no CVE: not a missing patch
     assert [w.control for w in plan.unplanned] == ["IA-5"]
-    assert plan.notes == []
+    assert plan.notes == ["'SSH banner' matches SI-2 (si-2_obj title) on control and resource, but it's an ACAS "
+                          "finding with no CVE, so it isn't treated as a missing patch and isn't linked."]  # fmt: skip
+
+
+def test_stig_items_read_acas_source_and_cves():
+    items = {i.uuid: i for i in trace.stig_items(STIG, trace.host_aliases(INVENTORY))}
+    assert (items["s-patch"].acas, items["s-patch"].cves) == (True, ["CVE-2099-0002"])
+    assert (items["s-banner"].acas, items["s-banner"].cves) == (True, [])
+    assert items["s-crypto"].acas is False and items["s-web"].acas is False
 
 
 def test_ambiguous_entries_and_matches_are_flagged():
@@ -165,6 +186,7 @@ def test_ambiguous_entries_and_matches_are_flagged():
     plan = trace.plan_links(found, trace.isso_items(ISSO), stig)
     si2 = [link for link in plan.links if link.weakness.control == "SI-2"]
     assert len(si2) == 2 and all("2 items match" in link.how for link in si2)
+    assert {link.item.uuid for link in si2} == {"s-patch", "s-web"}
     ra5 = [link for link in plan.links if link.weakness.control == "RA-5"]
     assert ra5 and all("inherits a match a person should confirm" in link.how for link in ra5)
     assert any("matches 2 STIG/ACAS items" in n for n in plan.notes)
@@ -195,12 +217,12 @@ def test_apply_plan_copies_findings_links_items_and_records_it():
     assert not any(p["name"] in ("point-of-contact", "scheduled-completion-date", "severity") for p in new["props"])
     assert new["related-findings"] == [{"finding-uuid": "f-ia5"}]
     meta = isso["metadata"]["remarks"]
-    assert "linked assessment findings to POA&M items" in meta and "Added an item for IA-5" in meta
+    assert "linked assessment findings to POA&M items" in meta and "Added one item for IA-5" in meta
     stig = out["stig"]["plan-of-action-and-milestones"]
     patch = next(i for i in stig["poam-items"] if i["uuid"] == "s-patch")
     assert [r["finding-uuid"] for r in patch["related-findings"]] == ["sf-s-patch", "f-si2", "f-ra5"]
-    assert "'Unsupported OS' <- SI-2" in stig["metadata"]["remarks"]
-    assert "Note:" not in meta  # no ambiguity in this plan
+    assert "'Missing patch' <- SI-2" in stig["metadata"]["remarks"]
+    assert "Note: 'SSH banner' matches SI-2" in meta
 
 
 def test_apply_plan_is_idempotent_for_shared_findings():
@@ -211,10 +233,24 @@ def test_apply_plan_is_idempotent_for_shared_findings():
     assert [r["finding-uuid"] for r in ssh["related-findings"]] == ["f-sc7", "f-ac4"]
 
 
+def test_unplanned_findings_on_the_same_evidence_share_one_item():
+    found = trace.weaknesses(AR, "ar.json")
+    si2, ra5, ia5 = (next(w for w in found if w.control == c) for c in ("SI-2", "RA-5", "IA-5"))
+    groups = trace.unplanned_groups([si2, ia5, ra5])
+    assert [[w.control for w in g] for g in groups] == [["SI-2", "RA-5"], ["IA-5"]]
+    out = trace.apply_plan({"isso": ISSO, "stig": STIG}, trace.Plan([], [si2, ra5], []))
+    items = out["isso"]["plan-of-action-and-milestones"]["poam-items"]
+    new = items[-1]
+    assert len(items) == 3 and new["title"] == "SI-2, RA-5 not satisfied: no POA&M entry yet"
+    assert [p["value"] for p in new["props"]] == ["SI-2", "RA-5"]
+    assert [r["finding-uuid"] for r in new["related-findings"]] == ["f-si2", "f-ra5"]
+    assert "same evidence, so they're one item" in new["remarks"]
+
+
 def test_summary_counts():
     found, plan = _plan()
     info = trace.summary(plan, found)
-    assert info["findings"] == 6 and info["linked"] == 5 and info["unplanned"] == 1
+    assert info["findings"] == 6 and info["linked"] == 5 and info["unplanned"] == 1 and info["unplanned_items"] == 1
     assert info["links_by_join"] == {"control only": 1, "control and resource": 2, "same evidence": 2}
     assert info["unplanned_findings"] == ["IA-5 (ia-5_obj title)"] and info["to_confirm"] == []
     assert {link["join"].split(" (")[0] for link in info["links"]} == {"control only", "control and resource",

@@ -18,13 +18,17 @@ Joins, tried in this order for each not-satisfied finding:
    to a finding when one of the item's controls (mapped from DISA CCIs) is the
    finding's control and one of the item's hosts is the finding's resource.
    Hosts are matched to AWS resource IDs through the instances' Name tags in the
-   AWS Config inventory.
+   AWS Config inventory. stig-poam-builder maps every ACAS finding to one default
+   control (SI-2), so an ACAS item only links if it lists a CVE: a known flaw
+   with a vendor fix, which is what a missing-patch finding is about. Weak
+   ciphers or a version banner aren't missing patches, even on the same host.
 3. **Same evidence.** Two findings that rest on the same evidence (the same
    observation title, such as one AWS Config rule, on the same resource) are one
    weakness filed under two controls. If one of them is linked, the other links
    to the same POA&M item.
-4. **No POA&M item.** A finding none of the above links gets a new POA&M item
-   holding only what the assessment knows. Owner, milestones, due date and
+4. **No POA&M item.** Findings none of the above links get a new POA&M item,
+   one per weakness (findings with the same evidence share one), holding only
+   what the assessment knows. Owner, milestones, due date and
    severity stay empty for a person to fill in, so the readiness check flags it.
 
 A link copies the finding and its observations into the POA&M (same UUIDs) and
@@ -91,6 +95,8 @@ class Item:
     resources: set[str]
     text: str = ""
     hosts: dict[str, str] = field(default_factory=dict)  # host -> resource it matched
+    acas: bool = False
+    cves: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -171,16 +177,24 @@ def stig_items(poam: dict, aliases: dict[str, str]) -> list[Item]:
         for i in root.get("local-definitions", {}).get("inventory-items", [])
     }
     obs = {o["uuid"]: o for o in root.get("observations", [])}
+    risks = {r["uuid"]: r for r in root.get("risks", [])}
     items = []
     for i in root.get("poam-items", []):
         controls = _props(i, "control") + _props(i, "related-control")
+        linked_risks = [risks[r["risk-uuid"]] for r in i.get("related-risks", []) if r["risk-uuid"] in risks]
+        acas = any(src.startswith("ACAS") for r in linked_risks for src in _props(r, "source"))
+        cves = [c for r in linked_risks for c in _props(r, "cve")]
         hosts: dict[str, str] = {}
         for ro in i.get("related-observations", []):
             for s in obs.get(ro["observation-uuid"], {}).get("subjects", []):
                 host = inv.get(s.get("subject-uuid", ""), "")
                 if host:
                     hosts[host] = aliases.get(host.lower(), host)
-        items.append(Item("stig", i["uuid"], i.get("title", ""), controls, set(hosts.values()), hosts=hosts))
+        items.append(
+            Item(
+                "stig", i["uuid"], i.get("title", ""), controls, set(hosts.values()), hosts=hosts, acas=acas, cves=cves
+            )
+        )
     return items
 
 
@@ -214,7 +228,12 @@ def plan_links(found: list[Weakness], isso: list[Item], stig: list[Item]) -> Pla
                              "resources, so it isn't linked; a person needs to say which.")  # fmt: skip
 
     for w in found:
-        matches = [i for i in stig if w.control in i.controls and w.resources & i.resources]
+        candidates = [i for i in stig if w.control in i.controls and w.resources & i.resources]
+        skipped = [i for i in candidates if i.acas and not i.cves]
+        matches = [i for i in candidates if i not in skipped]
+        for item in skipped:
+            notes.append(f"'{item.title}' matches {w.label} on control and resource, but it's an ACAS finding "
+                         "with no CVE, so it isn't treated as a missing patch and isn't linked.")  # fmt: skip
         for item in matches:
             hosts = sorted(h for h, r in item.hosts.items() if r in w.resources)
             via = ", ".join(f"{h} is {item.hosts[h]}" for h in hosts)
@@ -246,6 +265,18 @@ def plan_links(found: list[Weakness], isso: list[Item], stig: list[Item]) -> Pla
 
     unplanned = [w for w in found if id(w) not in linked]
     return Plan(links, unplanned, notes)
+
+
+def unplanned_groups(unplanned: list[Weakness]) -> list[list[Weakness]]:
+    """Group unlinked findings that rest on the same evidence: one weakness, one item."""
+    groups: list[list[Weakness]] = []
+    for w in unplanned:
+        home = next((g for g in groups if any(w.evidence & v.evidence for v in g)), None)
+        if home is None:
+            groups.append([w])
+        else:
+            home.append(w)
+    return groups
 
 
 def _ensure(root: dict, key: str, obj: dict, source: str) -> None:
@@ -290,18 +321,23 @@ def apply_plan(poams: dict[str, dict], plan: Plan) -> dict[str, dict]:
             f"'{link.item.title}' <- {link.weakness.label} [{link.weakness.source}]: {link.how}."
         )
     isso = roots["isso"]
-    for w in plan.unplanned:
+    for group in unplanned_groups(plan.unplanned):
+        controls = list(dict.fromkeys(w.control for w in group))
+        labels = ", ".join(w.label for w in group)
+        sources = ", ".join(dict.fromkeys(w.source for w in group))
         item = {
-            "uuid": str(uuid.uuid5(_UUID_NS, w.finding["uuid"])),
-            "title": f"{w.control} not satisfied: no POA&M entry yet",
-            "description": f"The assessment found {w.label} not satisfied ({w.source}), and no POA&M entry "
+            "uuid": str(uuid.uuid5(_UUID_NS, group[0].finding["uuid"])),
+            "title": f"{', '.join(controls)} not satisfied: no POA&M entry yet",
+            "description": f"The assessment found {labels} not satisfied ({sources}), and no POA&M entry "
             "covers it. Owner, milestones, due date and severity need to be set by a person.",
-            "props": [{"name": "security-control", "ns": NS, "value": w.control}],
+            "props": [{"name": "security-control", "ns": NS, "value": c} for c in controls],
         }
-        _attach(isso, item, w)
-        _item_note(item, "rmf-toolchain: added because no POA&M entry addresses this finding.")
+        for w in group:
+            _attach(isso, item, w)
+        why = " They rest on the same evidence, so they're one item." if len(group) > 1 else ""
+        _item_note(item, f"rmf-toolchain: added because no POA&M entry addresses these findings.{why}")
         isso["poam-items"].append(item)
-        lines["isso"].append(f"Added an item for {w.label} [{w.source}]: no POA&M entry addresses it.")
+        lines["isso"].append(f"Added one item for {labels} [{sources}]: no POA&M entry addresses it.{why}")
     for k, root in roots.items():
         if lines[k]:
             body = "\n".join(f"- {x}" for x in [*lines[k], *(f"Note: {n}" for n in plan.notes)])
@@ -322,6 +358,7 @@ def summary(plan: Plan, found: list[Weakness]) -> dict[str, Any]:
         "findings": len(found),
         "linked": sum(1 for w in found if id(w) in covered),
         "unplanned": len(plan.unplanned),
+        "unplanned_items": len(unplanned_groups(plan.unplanned)),
         "links_by_join": kinds,
         "links": [
             {

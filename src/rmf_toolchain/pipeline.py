@@ -264,7 +264,8 @@ class Pipeline:
             f"{counts[0]} POA&M items from the ISSO's list, {counts[1]} from STIG checklists and ACAS; "
             f"{info['linked']}/{info['findings']} not-satisfied findings linked ({j['control only']} on control, "
             f"{j['control and resource']} on control and resource, {j['same evidence']} on shared evidence), "
-            f"{info['unplanned']} added without a plan, {len(info['to_confirm'])} for a person to confirm"
+            f"{info['unplanned']} with no POA&M entry ({info['unplanned_items']} new item(s) for a person to plan), "
+            f"{len(info['to_confirm'])} for a person to confirm"
         )
 
     def authorize(self) -> None:

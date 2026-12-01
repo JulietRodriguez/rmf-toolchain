@@ -90,8 +90,17 @@ with the demo system. Both came from how the tools hand off:
    an ISSO entry on the same control (and resource, when the entry names one); a STIG or
    ACAS item on the same control and the same resource, with hosts matched to AWS
    instance IDs through their Name tags; or the same evidence as a finding already linked
-   (same AWS Config rule on the same resource). A finding none of these links would get a
-   new POA&M item with only what the assessment knows. That didn't happen here.
+   (same AWS Config rule on the same resource). An ACAS item only counts if it lists a
+   CVE, because stig-poam-builder files every ACAS finding under SI-2, and a version
+   banner on the same host isn't a missing patch.
+   Findings none of these links get one new POA&M item per weakness, with only what the
+   assessment knows.
+
+   Of the 12 AWS Config and boundary findings, 10 linked to an existing item, one link
+   each: 2 on control only, 3 on control and resource, 5 on shared evidence. The other 2,
+   SI-2 and RA-5, both rest on AWS Systems Manager reporting 2 missing security patches on
+   app01. No ISSO entry covers them, and none of the three ACAS items on app01 lists a CVE,
+   so they share one new item.
 3. Each link copies the finding and its observations into the POA&M with their original
    UUIDs, adds them to the item's related-findings and related-observations, and is
    written in the POA&M's metadata remarks, the item's remarks, and `6-poam/trace.json`.
@@ -100,11 +109,12 @@ with the demo system. Both came from how the tools hand off:
 
 | | Before | After |
 |---|---|---|
-| Readiness | NEEDS WORK, 80.9 | NEEDS WORK, 84.5 |
+| Readiness | NEEDS WORK, 80.9 | NEEDS WORK, 84.1 |
 | CTRL-001 baseline controls with no SSP statement | 320 | 320 |
 | CTRL-004 SSP says implemented, assessment says not | 10 | 13 |
 | TRC-001 findings with no POA&M item | 5 | 0 |
 | TRC-002 POA&M items with no finding | 8 | 0 |
+| POAM-001 POA&M items with no due date | 0 | 1 |
 | RISK-001 open Critical/High weaknesses | 7 | 7 |
 
 The score went up because TRC-001 and TRC-002 now pass, and because the STIG review counts
@@ -112,18 +122,23 @@ as an assessment: 6 more baseline controls are assessed (AR-002 went from 318 un
 to 312). It also surfaced 3 real conflicts the first run couldn't see: the SSP says AC-3,
 AU-9 and SC-8 are implemented, and the STIG checklists have open checks for them (CTRL-004
 went from 10 to 13). The 7 open Critical and High weaknesses didn't change, because the
-demo system didn't change.
+demo system didn't change. The new app01 patch item takes a little back (84.5 before the
+CVE rule, 84.1 after): it has no due date, owner, milestones or severity, and the check
+counts each one.
 
 **What still needs a person.**
 
 - 320 baseline controls need implementation statements. That's SSP writing, not glue.
 - 13 controls need either a fix or an SSP status change. Each has a POA&M item now.
 - The 15 STIG and ACAS items need a point of contact and dated milestones.
+- The new item for the missing patches on app01 needs an owner, milestones, a due date
+  and a severity.
 - 2 links are only as good as the data: the ISSO's flow-log and password-policy entries
-  don't name a resource, so they're linked on control alone. And because stig-poam-builder
-  maps every ACAS finding to SI-2, the AWS finding "2 missing security patches on app01"
-  links to all three ACAS items on app01. `trace.json` flags SI-2 and RA-5 for someone to
-  confirm which of those items actually address them.
+  don't name a resource, so they're linked on control alone.
+- The CVE rule is a stand-in. The sample scan has no patch publication dates and the same
+  solution text on every plugin, so a CVE is the only sign that an ACAS item is a missing
+  patch. A real missing-patch plugin with no CVE would be left unlinked; `trace.json` lists
+  every ACAS item the rule skipped, so a person can check.
 - 5 assessed AWS resources (the account, the VPC, the security group, an instance, the log
   bucket) aren't SSP inventory items under the same IDs (REF-002). That's another
   handoff, between the SSP generator and the validator, and it's still open.
@@ -133,7 +148,7 @@ demo system didn't change.
 - A second sample system that comes out READY FOR REVIEW, to show the gate passing.
 - Close REF-002: have the validator and the SSP generator agree on resource IDs, so
   assessed resources match SSP inventory items.
-- Map ACAS plugins to controls individually, so SI-2 stops being a catch-all and the
-  SI-2 links don't need a person to confirm them.
+- Map ACAS plugins to controls individually (and read patch publication dates), so SI-2
+  stops being a catch-all and the CVE rule isn't needed.
 - Run the Monitor step on a schedule against several inventories and feed the results
   into continuous-monitoring-dashboard.
