@@ -87,6 +87,13 @@ def test_full_pipeline(tmp_path, capsys):
     assert steps["2-select"]["headline"].startswith("SP 800-53B Moderate + Privacy: 340 controls")
     assert "1 undeclared, 0 missing" in steps["4-prepare-boundary"]["headline"]
     assert steps["7-authorize"]["headline"].startswith(("NOT READY", "NEEDS WORK", "READY FOR REVIEW"))
+    # every not-satisfied finding reaches a POA&M item, and every POA&M item traces to a finding
+    assert "10/12 not-satisfied findings linked" in steps["6-poam"]["headline"]
+    assert "2 with no POA&M entry (1 new item(s) for a person to plan)" in steps["6-poam"]["headline"]
+    report = json.loads((out / "7-authorize" / "readiness-report.json").read_text())
+    failed = {c["check_id"]: c["failed"] for c in report["checks"]}
+    assert failed["TRC-001"] == 0 and failed["TRC-002"] == 0
+    assert all(t["match"] == "uuid" for t in report["traceability"])
     assert all(v["valid"] for v in summary["oscal_validation"]) and len(summary["oscal_validation"]) >= 12
     assert (out / "README.md").is_file()
     ssp = json.loads((out / "3-implement" / "ssp.json").read_text())["system-security-plan"]

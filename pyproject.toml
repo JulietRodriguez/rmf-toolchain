@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rmf-toolchain"
-version = "0.1.0"
+version = "0.2.0"
 description = "Runs one synthetic system through every NIST RMF step with Juliet Rodriguez's open-source GRC tools, passing OSCAL between them."
 readme = "README.md"
 requires-python = ">=3.11"
